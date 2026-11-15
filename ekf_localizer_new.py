@@ -21,7 +21,7 @@ ZED_GPS_STDEV = 0.00849
 GEM_GPS_STDEV = 0.01698
 
 # TODO: tune these
-INIT_POSITION_STDEV = 1 # need to tune as needed
+INIT_POSITION_STDEV = 0.5 # need to tune as needed
 INIT_HEADING_STDEV = math.radians(5)  # random guess, will prob have to tune as needed
 INIT_FWD_VEL_STDEV = 0.01 # very low cus kart should start stationary
 INIT_GYRO_BIAS_STDEV = math.radians(3) # will prob have to tune as needed

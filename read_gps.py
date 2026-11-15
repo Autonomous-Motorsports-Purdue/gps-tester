@@ -14,22 +14,39 @@ second so *_NEAR / VRS mountpoints can pick a base station.
     python3 read_gps.py --no-ntrip         # receiver output only
     python3 read_gps.py --raw              # print every valid NMEA sentence
     python3 read_gps.py --log capture.bin  # also save the raw byte stream
+
+To check the receiver's position stdev, keep the antenna still with an RTK FIXED
+fix: the dashboard (and the summary printed on exit) tracks the running stdev of
+the RTK FIXED positions with a 95% CI, next to the value the EKF assumes. Fixes
+are strongly correlated in time, so the CI uses the number of independent samples
+they are worth, not the number of fixes. Wander slower than the run can't be seen
+at all, so short runs read low with a CI that's too narrow: run for an hour or more.
 """
 import argparse
 import base64
+import math
 import socket
 import sys
 import threading
 import time
 import urllib.parse
 from collections import Counter
+from statistics import NormalDist
 
+import numpy as np
 import serial
+
+from ekf_localizer_new import GEM_GPS_STDEV
+from gps_to_xy import GPS_to_xy
 
 FIX_QUALITY = {
     0: "NO FIX", 1: "GPS (SPS)", 2: "DGPS", 3: "PPS", 4: "RTK FIXED",
     5: "RTK FLOAT", 6: "DEAD RECKONING", 7: "MANUAL", 8: "SIMULATION",
 }
+RTK_FIXED = 4  # GGA fix quality, see FIX_QUALITY
+CI_Z = NormalDist().inv_cdf(0.975)  # two-sided 95%
+MIN_CI_DOF = 3  # below this the CI is too wide to mean anything
+SCATTER_REFRESH_S = 1.0  # the stats scan every fix, so don't redo them on every dashboard draw
 NTRIP_URL = "108.59.49.226:9000/MSM4_NEAR"  # InDOT; MSM4 = GPS+GLO+GAL+BDS
 NTRIP_USER = NTRIP_PASSWORD = "automp1"
 GSV_SYSTEM = {"GP": "GPS", "GL": "GLONASS", "GA": "Galileo", "GB": "BeiDou",
@@ -146,8 +163,93 @@ class StreamParser:
                 del self.buf[:nxt]
 
 
-class GpsState:
+def effective_samples(x: np.ndarray) -> float:
+    """How many independent samples a correlated series is worth when estimating its stdev.
+
+    For a Gaussian series Var(s^2) = (2 sigma^4 / n) * (1 + 2 * sum(rho_k^2)), where
+    rho_k is the autocorrelation at lag k. The sum stops at the first non-positive
+    rho_k, since past that point the estimates are mostly noise.
+    """
+    n = len(x)
+    acov = np.fft.irfft(np.abs(np.fft.rfft(x - x.mean(), 2 * n)) ** 2)[:n]
+    if acov[0] <= 0:  # constant series
+        return float(n)
+    rho = acov / acov[0]
+    nonpositive = np.flatnonzero(rho <= 0)
+    stop = nonpositive[0] if len(nonpositive) else n
+    return n / (1 + 2 * np.sum(rho[1:stop] ** 2))
+
+
+def stdev_ci(s: float, dof: float):
+    """95% CI on a stdev from (dof * s^2 / sigma^2) ~ chi-squared(dof), or None if dof is too low.
+
+    The chi-squared quantiles use the Wilson-Hilferty approximation, which handles a
+    non-integer dof and is within a few percent from MIN_CI_DOF up.
+    """
+    if dof < MIN_CI_DOF:
+        return None
+    a = 2 / (9 * dof)
+    chi2_hi, chi2_lo = (dof * (1 - a + z * math.sqrt(a)) ** 3 for z in (CI_Z, -CI_Z))
+    return s * math.sqrt(dof / chi2_hi), s * math.sqrt(dof / chi2_lo)
+
+
+class FixScatter:
+    """Running east/north stdev of a stationary antenna's fixes, in meters around the first one."""
+
     def __init__(self):
+        self.frame = None
+        self.xy = []
+        self.first_fix = self.last_fix = None
+        self.cached_lines = None
+        self.cached_at = 0.0
+
+    def add(self, lat: float, lon: float):
+        if self.frame is None:
+            self.frame = GPS_to_xy(lat, lon)
+            self.first_fix = time.monotonic()
+        self.last_fix = time.monotonic()
+        self.xy.append(self.frame.to_xy(lat, lon))
+
+    def _compute_lines(self):
+        n = len(self.xy)
+        if n < 2:
+            return [f"  waiting for RTK FIXED fixes ({n} so far)"]
+        xy = np.array(self.xy)
+        s_east, s_north = xy.std(axis=0, ddof=1)
+        n_east, n_north = effective_samples(xy[:, 0]), effective_samples(xy[:, 1])
+        # pooled treats east and north as independent measurements of one per-axis stdev, like the EKF's R
+        dof = n_east + n_north - 2
+        s_pooled = math.sqrt(((n_east - 1) * s_east ** 2 + (n_north - 1) * s_north ** 2) / dof) if dof > 0 else 0.0
+
+        def row(label, s, n_eff, dof):
+            ci = stdev_ci(s, dof)
+            ci_text = f"[{ci[0]:.5f}, {ci[1]:.5f}]" if ci else "need more data"
+            return f"  {label:<7}{s:.5f} m   95% CI {ci_text}   ~{n_eff:.0f} independent"
+
+        ci = stdev_ci(s_pooled, dof)
+        if ci is None:
+            verdict = "CI not ready"
+        else:
+            verdict = "above the CI" if GEM_GPS_STDEV > ci[1] else "below the CI" if GEM_GPS_STDEV < ci[0] else "inside the CI"
+        return [
+            f"  {n} fixes over {self.last_fix - self.first_fix:.1f} s",
+            row("east", s_east, n_east, n_east - 1),
+            row("north", s_north, n_north, n_north - 1),
+            row("pooled", s_pooled, n_east + n_north, dof),
+            f"  EKF GEM_GPS_STDEV {GEM_GPS_STDEV:.5f} m is {verdict}",
+        ]
+
+    def lines(self, refresh=False):
+        now = time.monotonic()
+        if refresh or self.cached_lines is None or now - self.cached_at >= SCATTER_REFRESH_S:
+            self.cached_lines = self._compute_lines()
+            self.cached_at = now
+        return self.cached_lines
+
+
+class GpsState:
+    def __init__(self, scatter: FixScatter = None):
+        self.scatter = scatter  # gets every RTK FIXED position, if set
         self.time = self.date = None
         self.lat = self.lon = self.alt = None
         self.quality = 0
@@ -185,6 +287,8 @@ class GpsState:
             self.diff_station = f[14] or None
             self.last_gga = time.time()
             self.last_gga_sentence = line
+            if self.scatter and self.quality == RTK_FIXED and self.lat is not None and self.lon is not None:
+                self.scatter.add(self.lat, self.lon)
         elif kind == "RMC":
             self.speed_kn = float(f[7]) if f[7] else None
             self.course = float(f[8]) if f[8] else None
@@ -464,6 +568,10 @@ def render(st: GpsState, port: str, baud: int, ntrip: NtripClient = None) -> str
         f"Corrections age {st.diff_age or '--'} s   base station {st.diff_station or '--'}",
         f"Antenna    {st.antenna or '--'}",
         "",
+    ]
+    if st.scatter:
+        lines += ["Position stdev, RTK FIXED only (keep the antenna still):"] + st.scatter.lines() + [""]
+    lines += [
         f"Satellites (elev/azimuth deg, SNR dB-Hz per band; green 40+, red <{WEAK_SNR}, low = below {LOW_ELEV} deg):",
     ]
     lines += sky_lines(st)
@@ -509,7 +617,7 @@ def main():
     ser = serial.Serial(args.port, args.baud, timeout=0.1)
     ser.reset_input_buffer()
     log = open(args.log, "wb") if args.log else None
-    parser, st = StreamParser(), GpsState()
+    parser, st = StreamParser(), GpsState(FixScatter())
     dashboard = not args.raw and sys.stdout.isatty()
     last_draw = 0.0
 
@@ -548,6 +656,7 @@ def main():
         ser.close()
         if log:
             log.close()
+        print("\n".join(["Position stdev, RTK FIXED only:"] + st.scatter.lines(refresh=True)))
 
 
 if __name__ == "__main__":
