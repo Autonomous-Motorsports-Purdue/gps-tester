@@ -5,7 +5,7 @@
     python3 test_ekf_gps.py -p COM5 --no-ntrip
     python3 test_ekf_gps.py --approx 40.4237,-86.9212
     python3 test_ekf_gps.py --init-pos 10 0       # start the EKF wrong and watch it recover
-    python3 test_ekf_gps.py --sensors imu --imu-port COM6
+    python3 test_ekf_gps.py --sensors imu --imu-port COM6 --log logs/imu_only.csv
     python3 test_ekf_gps.py --sensors gps,imu -p COM5 --imu-port COM6
 
 GPS: positions are converted to a local east/north frame (meters) centred on the
@@ -46,6 +46,7 @@ def main():
     ap.add_argument("--imu-port", help="BNO086 serial port, required with --sensors imu")
     ap.add_argument("--imu-baud", type=int, default=460800)
     ap.add_argument("--min-span", type=float, default=1.0, help="smallest plot width in meters")
+    ap.add_argument("--log", metavar="CSV", help="write every IMU sample / GPS fix and the EKF state after it to this CSV")
     ap.add_argument("--init-pos", type=float, nargs=2, metavar=("X", "Y"),
                     help="start the EKF here (east, north meters; the first fix is 0, 0) instead of on the first RTK FIXED fix")
     args = ap.parse_args()
@@ -64,7 +65,7 @@ def main():
                                  ntrip_password=args.ntrip_password, approx=approx))
     sensors.append(Bno086Sensor(args.imu_port, args.imu_baud) if "imu" in chosen else FakeImu())
 
-    runner = SensorEkfRunner(sensors, args.init_pos)
+    runner = SensorEkfRunner(sensors, args.init_pos, args.log)
     for sensor in sensors:
         sensor.start()
     runner.start()

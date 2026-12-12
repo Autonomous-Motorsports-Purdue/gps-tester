@@ -6,6 +6,7 @@
     SensorEkfRunner([GpsSensor("COM5"), Bno086Sensor("COM6")])
 """
 import math
+import os
 import time
 from typing import Protocol
 
@@ -41,13 +42,21 @@ class SensorEkfRunner(EkfRunner):
 
     ekf_waiting_text = "waiting for RTK FIXED"
 
-    def __init__(self, sensors, init_pos=None):
+    def __init__(self, sensors, init_pos=None, log_path=None):
         # each IMU source has its own clock, and the EKF takes its predict dt from consecutive timestamps
         if sum(sensor.kind == "imu" for sensor in sensors) > 1:
             raise ValueError("only one IMU source can drive the predict step")
         super().__init__([sensor.name for sensor in sensors if sensor.kind == "gps"], init_pos)
         self.sensors = sensors
         self.next_imu_trail = 0.0
+        # one row per EKF update: what went in and the state that came out (analyse with ekf_log_check.py)
+        self.log = None
+        if log_path:
+            log_dir = os.path.dirname(log_path)
+            if log_dir:
+                os.makedirs(log_dir, exist_ok=True)
+            self.log = open(log_path, "w", buffering=1)
+            self.log.write("source,t,imu_ax,imu_ay,imu_gz,gps_x,gps_y,ekf_x,ekf_y,ekf_heading,ekf_speed,ekf_gyro_bias\n")
 
     def run(self):
         with self.lock:
@@ -59,6 +68,16 @@ class SensorEkfRunner(EkfRunner):
                     for measurement in sensor.poll():
                         self._apply(sensor, measurement)
             self.stop_event.wait(POLL_INTERVAL_S)
+        if self.log:
+            self.log.close()
+
+    def _log_row(self, source, t, imu=(None, None, None), gps=(None, None)):
+        if self.log is None or self.ekf is None:
+            return
+        x = self.ekf.x
+        fmt = lambda v: "" if v is None else f"{v:.6g}"
+        self.log.write(",".join([source, f"{t:.6f}", *map(fmt, imu), *map(fmt, gps),
+                                 f"{x[0]:.4f}", f"{x[1]:.4f}", f"{x[2]:.5f}", f"{x[3]:.5f}", f"{x[4]:.6g}"]) + "\n")
 
     def _apply(self, sensor, measurement):
         if isinstance(measurement, GpsFix):
@@ -81,11 +100,14 @@ class SensorEkfRunner(EkfRunner):
             self._start_ekf(kart_xy, START_HEADING)
 
         self._feed_fix(gem_xy=fix.xy)
+        self._log_row(name, time.monotonic(), gps=fix.xy)
 
     def _on_imu(self, sample):
         if self.ekf is None:
             return
         self.ekf.update(sample.accel, sample.gyro, None, None, None, cur_time=sample.t)
+        ax, ay = sample.accel if sample.accel is not None else (None, None)
+        self._log_row("imu", sample.t, imu=(ax, ay, sample.gyro))
         now = time.monotonic()
         if now >= self.next_imu_trail:
             self.ekf_trail.append(tuple(self.ekf.get_position()))
