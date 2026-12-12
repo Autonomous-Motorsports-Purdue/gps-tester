@@ -40,9 +40,15 @@ DRIVE_ENC_STDEV = 0.05
 # equation sigma(t)=K*sqrt(t/3) gives K=sigma(t) at t=3
 # K is bias_walk_rate_stdev
 # (gyro_stdev was verified this way on 2026-12-12, see above.)
-# NOT YET MEASURED: 3.4e-5 is a guess. The 14 min log shows the Allan floor (bias instability) at
-# 3.6e-5 rad/s around tau=90 s but no +1/2 region yet; needs the overnight log (imu_allan.py reports it).
-BIAS_WALK_RATE_STDEV = 3.4e-5
+# MEASURED 2026-12-12 from a 7.75 h overnight stationary log (logs/overnight.csv, docs/imu_noise_results.md).
+# The gz Allan curve never shows a real +1/2 region: the bias floor (instability) is 2.4e-5 rad/s and is
+# only reached at tau = 1400 s, so the bias barely moves. Two readings agree on the order of magnitude:
+#   +1/2 fit on the last points   7.0e-7 rad/s/sqrt(s)   (only two points, weak)
+#   floor / sqrt(1400 s)          1.0e-6 rad/s/sqrt(s)
+# 2e-6 is that with ~2x margin for kart vibration and engine heat, which the table test cannot show.
+# Too small is the worse error (the filter stops tracking a moving bias), so lean high, not low.
+# The old value 3.4e-5 was a guess, about 30x too large.
+BIAS_WALK_RATE_STDEV = 2e-6
 
 
 def wrap(a):
