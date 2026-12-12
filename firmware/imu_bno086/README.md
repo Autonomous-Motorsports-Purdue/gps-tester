@@ -98,9 +98,16 @@ Lines starting with `#` are status messages; expect `# BNO08x found` and
 
 ## Going back
 
-`backup_original.uf2` is the full flash of the board as it was before this firmware (picotool
-`save --all`). To restore it: hold BOOT while plugging in, then either copy the file onto the `RP2350`
-drive or run
+`backup_original.uf2.gz` is the full flash of the board as it was before this firmware (picotool
+`save --all`, 32 MB, gzip-compressed to 0.5 MB so it fits in git). To restore the original IMU
+firmware, first unpack it (this writes `backup_original.uf2` next to it, which is git-ignored):
+
+```
+gzip -d -k firmware/imu_bno086/backup_original.uf2.gz
+```
+
+(Git Bash has `gzip`; 7-Zip or WinRAR also open .gz files.) Then hold BOOT while plugging the board in,
+and either copy `backup_original.uf2` onto the `RP2350` drive or run
 
 ```
 & "$env:LOCALAPPDATA\Arduino15\packages\rp2040\tools\pqt-picotool\5.0.0-9576866\picotool.exe" load firmware\imu_bno086\backup_original.uf2
