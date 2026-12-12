@@ -108,7 +108,8 @@ class BNO086:
             if log_dir:
                 os.makedirs(log_dir, exist_ok=True)
             self.raw_log = open(raw_log_path, "w", buffering=1)
-            self.raw_log.write("rx_monotonic_ns,seq,t_ms,heading,ax,ay,az,gx,gy,gz\n")
+            # gbx..gbz: the IMU hub's own gyro bias estimate (deg/s), printed by firmware/imu_bno086
+            self.raw_log.write("rx_monotonic_ns,seq,t_ms,heading,ax,ay,az,gx,gy,gz,gbx,gby,gbz\n")
 
         self.declination = declination
         self.mount_offset = mount_offset
@@ -171,12 +172,13 @@ class BNO086:
         accuracy_deg = field_float(fields, "accuracy_deg")
         lin_accel = tuple(field_float(fields, k, math.nan) for k in ("lin_ax_mps2", "lin_ay_mps2", "lin_az_mps2"))
         gyro_dps = tuple(field_float(fields, k, math.nan) for k in ("gx_dps", "gy_dps", "gz_dps"))
+        gyro_bias_dps = tuple(field_float(fields, k, math.nan) for k in ("gbx_dps", "gby_dps", "gbz_dps"))
         seq = field_int(fields, "seq")
         t_ms = field_int(fields, "t_ms")
         rx_ns = time.monotonic_ns()
 
         if self.raw_log:
-            self.raw_log.write(",".join(map(str, (rx_ns, seq, t_ms, heading, *lin_accel, *gyro_dps))) + "\n")
+            self.raw_log.write(",".join(map(str, (rx_ns, seq, t_ms, heading, *lin_accel, *gyro_dps, *gyro_bias_dps))) + "\n")
 
         if self.donkey:  # NOTE: must return list
             return [heading, accuracy_deg, lin_accel, gyro_dps, seq, t_ms, rx_ns]

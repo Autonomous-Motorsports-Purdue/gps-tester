@@ -1,1 +1,5 @@
 **/.pio/**
+__pycache__/
+logs/
+firmware/imu_bno086/build/
+firmware/imu_bno086/backup_original.uf2

@@ -11,26 +11,36 @@ from collections import Counter
 
 import numpy as np
 
-COLUMNS = ("rx_monotonic_ns", "seq", "t_ms", "heading", "ax", "ay", "az", "gx", "gy", "gz")
+# gbx..gbz are the IMU hub's own gyro bias estimate (deg/s), logged since firmware/imu_bno086.
+# Older logs lack them; load() fills those columns with NaN so every log has the same layout.
+COLUMNS = ("rx_monotonic_ns", "seq", "t_ms", "heading", "ax", "ay", "az", "gx", "gy", "gz", "gbx", "gby", "gbz")
+LEGACY_COLUMNS = COLUMNS[:10]
 MAX_STEP_ROWS = 8  # how many distinct t_ms step sizes to list
 
 
 def load(path):
     """Returns the log as a float array, one row per sample. A missing seq or t_ms ("None") becomes NaN."""
-    rows = []
+    # sized up front from the line count: a log that is hours long runs out of memory if the rows are
+    # collected in a list first, or in a buffer that has to be copied each time it grows
+    with open(path, "rb") as f:
+        line_count = sum(1 for _ in f)
+    data = np.full((max(line_count - 1, 0), len(COLUMNS)), np.nan)
+    n = 0
     with open(path) as f:
-        header = f.readline().strip().split(",")
-        if tuple(header) != COLUMNS:
-            raise SystemExit(f"{path}: unexpected header {header}")
+        header = tuple(f.readline().strip().split(","))
+        if header not in (COLUMNS, LEGACY_COLUMNS):
+            raise SystemExit(f"{path}: unexpected header {list(header)}")
+        width = len(header)
         for line in f:
             parts = line.strip().split(",")
-            if len(parts) != len(COLUMNS):
+            if len(parts) != width:
                 continue  # a line cut short when logging was stopped
             try:
-                rows.append([float(p) if p != "None" else np.nan for p in parts])
+                data[n, :width] = [float(p) if p != "None" else np.nan for p in parts]
             except ValueError:
                 continue
-    return np.array(rows)
+            n += 1
+    return data[:n]
 
 
 def main():
@@ -75,7 +85,9 @@ def main():
         print(f"seq went backwards or repeated {backwards} times, t_ms went backwards {restarts} times (board restart?)")
 
     print("\ninvalid (NaN) readings:")
-    for name in ("ax", "ay", "az", "gx", "gy", "gz"):
+    for name in ("ax", "ay", "az", "gx", "gy", "gz", "gbx", "gby", "gbz"):
+        if name.startswith("gb") and np.isnan(col[name]).all():
+            continue  # log from before the bias columns existed
         print(f"  {name}  {int(np.isnan(col[name]).sum())}")
 
 
