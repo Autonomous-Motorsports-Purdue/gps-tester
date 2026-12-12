@@ -11,10 +11,14 @@ NUM_STATES = 5
 ZED_GPS_OFFSET_M = (0.1, 0.25) # offset of the ZED gps from where position is measured from
 GEM_GPS_OFFSET_M = (0.1, -0.25) # offset of the GEM gps from where position is measured from
 
-# got these from the spec sheet of the BNO080_085 datasheet
-# TODO: actual values Q matrix needs will prob be bigger than these, need to figure out how to actually find them w data from kart
-ACCEL_STDEV = 1.47e-3
-GYRO_STDEV = 2.44e-4
+# Measured 2026-12-12 with imu_allan.py on a 14 min stationary log (logs/white_noise.csv, see
+# docs/imu_noise_results.md). Units: m/s^2/sqrt(Hz) and rad/s/sqrt(Hz), i.e. noise densities, which is
+# what make_Q's sigma^2 * dt expects. Datasheet typicals were 1.47e-3 and 2.44e-4; measured values sit
+# within 20 % of them. Linear accel is the hub's gravity-removed output, so this includes its fusion noise.
+# TODO: these are bench values with the IMU on a table. Vibration on the kart will raise the effective
+# accel noise well above this; treat it as the floor and tune up from kart data.
+ACCEL_STDEV = 1.67e-3   # larger of ax (1.668e-3) and ay (1.490e-3), 95% CI 1.638e-3 to 1.699e-3
+GYRO_STDEV = 2.0e-4     # gz, 95% CI 1.959e-4 to 2.041e-4
 # CEP of ZED_F9P = 0.01 m, standard dev of ZED_F9P = 0.00849 m
 ZED_GPS_STDEV = 0.00849
 # CEP of GEM1305 = 0.02 m, standard dev of GEM1305 = 0.01698
@@ -35,9 +39,9 @@ DRIVE_ENC_STDEV = 0.05
 # evaluate the line at t=3
 # equation sigma(t)=K*sqrt(t/3) gives K=sigma(t) at t=3
 # K is bias_walk_rate_stdev
-# ADDITIONAL TODO: should verify gyro_stdev using -1/2 section of graph: (only need like 30min-1hr of data)
-# make linear regression using points with slope of roughly -1/2
-# evaluate it at t=1 (the y intercept) - this is the stdev
+# (gyro_stdev was verified this way on 2026-12-12, see above.)
+# NOT YET MEASURED: 3.4e-5 is a guess. The 14 min log shows the Allan floor (bias instability) at
+# 3.6e-5 rad/s around tau=90 s but no +1/2 region yet; needs the overnight log (imu_allan.py reports it).
 BIAS_WALK_RATE_STDEV = 3.4e-5
 
 
