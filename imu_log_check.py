@@ -32,6 +32,8 @@ def load(path):
             raise SystemExit(f"{path}: unexpected header {list(header)}")
         width = len(header)
         for line in f:
+            if n == len(data):
+                break  # the log is still being written and grew since the line count
             parts = line.strip().split(",")
             if len(parts) != width:
                 continue  # a line cut short when logging was stopped
