@@ -17,6 +17,51 @@ binary, see "Going back"). Differences from it:
   Gazebo node need no change. The three `gb*` fields are appended and ignored by readers that don't
   know them.
 
+## What changed from the original firmware
+
+The original firmware's source was lost (it was never in this repo). The "old" column comes from its
+serial output as dumped before reflashing, and from the fields the original `bno086.py` parsed.
+
+### Rate and timing
+
+| | Old firmware | This firmware |
+| --- | --- | --- |
+| Output rate | about 11 Hz, irregular | 100 Hz, mean step 9.99 ms, max 25 ms |
+| Rotation vector | at most once per line, often stale | 50 Hz, never more than 22 ms old |
+| Linear accel | whenever the library noticed it | 100 Hz |
+| Gyro | whenever the library noticed it | 100 Hz, one output line per gyro report |
+| Trigger for a line | polling loop | INT pin from the BNO086, line printed on each gyro report |
+| I2C | unknown clock, 32-byte transfers | 100 kHz, 128-byte transfers |
+| Serial baud | 115200 | 460800 |
+
+The old rate was low for two reasons: the SparkFun library keeps only the last report per SHTP packet,
+so most sensor events were dropped, and the 32-byte I2C chunk meant the bus could not keep up. This
+sketch registers its own `sh2_setSensorCallback` so every report is seen, and raises the chunk size.
+
+### What is sent
+
+The key=value line format is kept so the laptop parser still works. Fields that already existed:
+`seq, t_ms, qi qj qk qr, accuracy_deg, lin_ax/ay/az_mps2, gx/gy/gz_dps`.
+
+- **Gyro report type.** Old: Gyroscope Calibrated (0x02). On a still table the hub's zero-rate-offset
+  correction forced gz to read exactly 0.000, so the bias was invisible and its random walk could not be
+  measured. New: Gyroscope Uncalibrated (0x07), raw rate plus the hub's own bias estimate as separate
+  numbers. gz now shows real noise (about 0.08 deg/s stdev at rest), and the EKF estimates the bias
+  itself using the two-GPS heading.
+- **New fields.** `gbx/gby/gbz_dps` (hub bias estimate), `gx/gy/gz_radps`, `rv_ok/lin_ok/gyro_ok`,
+  `rv_age_ms/lin_age_ms/gyro_age_ms` (how stale each report is), `yaw_mag_deg` and `yaw_true_deg`
+  (declination applied), `quat_acc/lin_acc/gyro_acc` (hub accuracy 0 to 3), compass direction label.
+- **Startup and diagnostics.** `#` comment lines for the I2C scan, bus recovery, found / not found, and
+  report re-enable after a hub reset. The old firmware printed nothing diagnostic.
+- **Robustness.** 100 ms hard reset with a 300 ms settle in a retry loop, so a chip hung by a
+  mid-transaction reboot recovers without unplugging. The old firmware had no recovery.
+
+### Unchanged for the EKF side
+
+Heading is still computed on the laptop from the quaternion, linear acceleration is still
+gravity-compensated by the hub, and `bno086.py` writes the same CSV as before plus three bias columns,
+so old logs still load.
+
 ## Wiring (confirmed 2026-12-12)
 
 | BNO086 pin | RP2350-Plus pin | Note |
